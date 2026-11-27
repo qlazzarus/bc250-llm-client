@@ -73,6 +73,12 @@
 - 요약 원문 전체나 대화 본문을 polling 응답에 반복해서 넣지 않는다. 세부 항목/출처 조회는 별도다.
 - 새 필드는 기존 클라이언트에 additive하게 제공한다. 필요한 migration 버전은 실행 시 최신 schema에서 결정한다.
 
+### 구현된 저장·조회 동작
+
+- `context_observations`는 요청별 append-only 이력이다. `counted`는 strict preflight 통과, `sent`는 gate가 실제 전송을 수락한 시점이며, 계수 시점과 전송 시점의 epoch·summary_revision·출력 예약이 다르면 `context_changed`로 내려간다. 실패는 `request_failed`로 덧붙이고, 같은 요청의 앞선 관측이 있으면 그 model_id를 계승하며 없으면 `unknown`이다.
+- `compaction_states`는 요약 작업별 append-only phase ledger다(`queued`/`running`/`validating`/`committed`/`failed`/`cancelled`, 요청 측 `request_blocked`). `committed`는 요약 DB commit 성공 이후에만 기록하고, ledger 기록이 유실되면 `summary_jobs.status='completed'`와 요약 커서로 복구한다. 요청 측 예산 초과는 작업 자체의 실패가 아니므로 job에 `failed`를 남기지 않는다.
+- `GET /api/v1/conversations/{id}/context?request_id=`는 인증·대화 존재를 확인하고 관측과 generation row를 대화로 한정해 읽는다. generation row 이전의 짧은 경합은 `preparing`, 둘 다 없으면 404, 종료된 요청은 generation row 상태로 확정한다. 응답에는 계수 숫자만 담는다.
+
 ## 3. DeepSeek 4.1 Flash 실행 규칙
 
 1. 한 번에 **Task 하나만** 실행한다. 의존 작업이 끝났는지 확인하고 예상 밖 코드 차이는 먼저 보고한다.
@@ -87,7 +93,7 @@
 
 **먼저 CT01~07로 상태를 보이게 하고, CT08~12로 압축·기억 보존을 확장한다.** 이후 CT14~19로 복구·비용·원문 검색을 개선한다. CT13은 사용자 선택 시 CT12 뒤에 끼워 넣는다. CT20은 로컬 기능 완료 후 실기 검증이다.
 
-### CT01 [ ] 컨텍스트 관측 DTO와 계산 계약
+### CT01 [x] 컨텍스트 관측 DTO와 계산 계약
 
 - 의존: 없음.
 - 읽기: `prompting.py`, `main.py`의 prepare_chat_context/check_payload_budget/generation_dict, `frontend/src/api.ts`, `db.py`.
@@ -95,32 +101,32 @@
 - 완료: 위 snapshot 필드의 nullable/enum 의미 확정. 4k/16k, overflow, unknown, template 비가산성, stale 구분 테스트 통과.
 - 검증: 관측 단위 테스트 + `tests/test_prompting.py`, `tests/test_model_context.py`.
 
-### CT02 [ ] 생성별 예산 snapshot 저장
+### CT02 [x] 생성별 예산 snapshot 저장
 
 - 의존: CT01.
 - 변경: `db.py`, 관측 repository, `main.py`의 실제 payload 계수 지점. 필요한 additive migration 하나로 변경을 제한한다.
-- 완료: 실제 전송 payload와 동일한 I/O/S/model/epoch/revision을 저장하고 요청 ID로 조회한다. 압축 전후 값을 서로 덮어쓰지 않는다. 기존 generation 사용 계약을 유지한다.
+- 완료: 실제 전송 payload와 동일한 I/O/S/model/epoch/revision을 저장하고 요청 ID로 조회한다. 압축 전후 값을 서로 덮어쓰지 않는다. 기존 generation 사용 계약을 유지한다. `counted`(preflight 통과)와 `sent`(실제 전송 수락)를 분리하고, 실패 관측은 같은 요청의 model_id를 계승하며 없으면 `unknown`이다. 최신 이벤트(`MAX(sequence)`)는 마지막 정상 전송이 아니므로 조회는 `last_sent`를 따로 제공한다.
 - 검증: migration 반복·기존 row·실측/추정·실패 요청·모델 변경 및 strict 누락 0 테스트.
 
-### CT03 [ ] 요청 전·후 압축 상태 게시
+### CT03 [x] 요청 전·후 압축 상태 게시
 
 - 의존: CT02.
 - 변경: 요약 worker와 prepare_chat_context의 상태 갱신, 최소 작업 phase 저장소. 요약 수행 자체는 유지한다.
-- 완료: queued/running/validating/committed/failed/cancelled 의미를 실제 코드 경계에 연결한다. before/after 토큰 수는 동일 조건에서만 비교한다. 재시도·재시작·수동 편집 충돌에도 거짓 완료를 게시하지 않는다.
+- 완료: `compaction_states` 추가 전용 ledger에 queued/running/validating/committed/failed/cancelled를 실제 코드 경계(queued=job 저장 후, running=worker 인수 후, validating=응답 수신 후, committed=DB commit 후, failed/cancelled=예외 경계)에 연결한다. before/after 토큰 수는 동일 조건에서만 비교한다. 재시도·재시작·수동 편집 충돌에도 거짓 완료를 게시하지 않는다.
 - 검증: timeout·length·검증 실패·DB commit 실패·소유 worker 경합·상태 sequence 테스트.
 
-### CT04 [ ] 준비 상태와 snapshot 조회 API
+### CT04 [x] 준비 상태와 snapshot 조회 API
 
 - 의존: CT03.
 - 변경: 생성 조회에 경량 context 필드 추가, 필요시 `GET /conversations/{id}/context` 조회. 기존 인증·대화 소유 범위를 그대로 적용한다.
-- 완료: 클라이언트가 보낸 request_id로 POST 대기 중 상태를 읽는다. 아직 생성 row가 없는 짧은 경합은 `준비 중`으로 재조회하며 영구 404는 종료한다. SSE/일반 HTTP, 재연결과 background 압축을 지원한다.
+- 완료: `GET /api/v1/conversations/{id}/context?request_id=`가 대화 존재·인증을 확인한 뒤 관측과 generation row를 대화로 한정해 읽는다. 생성 row가 아직 없고 관측만 있으면 `state=preparing`으로 답하고, 둘 다 없으면 404다. 종료된 요청은 generation row의 실제 상태로 확정하므로 무한 `preparing`이 없다. 최신 관측과 마지막 정상 전송(`last_sent`)을 분리하고, 압축 상태는 `summary_jobs`/`summary_revision` 권위 값과 대조한다. 응답에는 계수 숫자만 담고 원문·요약 본문·credential은 넣지 않는다. SSE/일반 HTTP, 재연결, 응답 역순·중복 조회를 지원한다.
 - 검증: 두 대화/요청 구분, 삭제·404·중복 조회·응답 역순·민감한 본문 미포함 API 테스트.
 
-### CT05 [ ] 컨텍스트 사용량 바 컴포넌트
+### CT05 [x] 컨텍스트 사용량 바 컴포넌트
 
 - 의존: CT01, CT04.
 - 변경: `frontend/src/api.ts`, `ContextUsageBar.tsx`, 해당 스타일·컴포넌트 테스트. 처음에는 fixture 데이터로 동작시킨다.
-- 완료: 입력/출력예약/안전여유/남은량 바와 숫자·범례. unknown/stale/overflow/추정 표시. 색상만으로 구분하지 않고 screen reader용 설명을 제공한다. 320px 폭에서도 입력창을 가리지 않는다.
+- 완료: `ContextUsageBar`가 하나의 C 기준 트랙에 입력/답변 예약/안전 여유/남은량을 표시하며, `remaining`/`overflow`를 `C-I-O-S`에서 다시 계산한다. overflow 시 막대는 트랙 폭을 넘지 않고 초과 토큰을 `role="alert"`로 따로 알린다. `null`/`unknown`은 폭도 비율도 만들지 않고 `확인 불가`로 표시하며, C가 없거나 0이면 비율을 계산하지 않는다. `measured`/`estimated`를 배지로 구분하고 추정값에는 `약`을 붙인다. `stale`은 `이전 request 기준`과 사유 목록으로 분리 표시하고, 전송 예산은 `usage="last_sent"`로만 표시하며 `last_sent`가 없으면 최신 이벤트로 대체하지 않고 `전송된 예산 없음`을 보여 준다. 네 구간은 색상 + 패턴 + 범례 숫자 + `aria-label` 요약으로 구분해 색상에만 의존하지 않는다. 모든 폭이 %이고 420px 이하에서 범례가 1~2열로 접혀 320px에서도 입력창을 밀어내지 않는다.
 - 검증: 0/100%/초과/unknown/반올림/모델 변경·키보드·접근성 DOM 테스트. 실제 모델 호출 없음.
 
 ### CT06 [ ] 압축 진행 표시 컴포넌트

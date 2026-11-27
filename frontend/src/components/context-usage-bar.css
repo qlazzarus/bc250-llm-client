@@ -1,0 +1,57 @@
+/* Four segments share one C-based track. Each segment also has its own pattern
+   so the bar is readable without relying on colour. */
+.cub{display:grid;gap:8px;min-width:0;max-width:100%;color:#e6edf7;font-size:12px}
+.cub-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.cub-title{font-weight:700;letter-spacing:.01em}
+.cub-source,.cub-basis,.cub-stale-badge{flex:0 0 auto;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
+.cub-source[data-source=measured]{background:#1d4635;color:#a9efc7;border:1px solid #2f6b50}
+.cub-source[data-source=estimated]{background:#463a15;color:#ffe08a;border:1px solid #6d5a22}
+.cub-source[data-source=unknown]{background:#2a3440;color:#c3d0de;border:1px solid #45566a}
+.cub-basis{background:#22334a;color:#c6dcf7;border:1px solid #3a5372}
+.cub-stale-badge{background:#4b3a16;color:#ffd675;border:1px solid #7a6224}
+
+.cub-track{position:relative;display:flex;width:100%;min-width:0;height:14px;overflow:hidden;border-radius:7px;background:#141d27;border:1px solid #33465c}
+.cub-seg{display:block;min-width:0;flex:0 0 auto;height:100%}
+.cub-seg[data-empty=true]{flex:1 1 0;width:0}
+
+/* Colour + pattern: the four segments never differ by hue alone. */
+.cub-seg.cub-input{background-color:#3d8bff}
+.cub-seg.cub-reserved{background-color:#a06bff;background-image:repeating-linear-gradient(135deg,#ffffff4d 0 3px,transparent 3px 7px)}
+.cub-seg.cub-safety{background-color:#f2b53c;background-image:radial-gradient(#00000059 1px,transparent 1px);background-size:4px 4px}
+.cub-seg.cub-remaining{background-color:#2f4356;border:1px dashed #5b7b9b;border-radius:0 6px 6px 0}
+.cub-seg[data-empty=true]{background-image:none;border:0}
+
+.cub-overflow{margin:0;padding:5px 8px;border-radius:6px;background:#4b1f27;color:#ffc0c5;border:1px solid #7d3542;font-weight:600}
+
+.cub-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0;padding:0;list-style:none;min-width:0}
+.cub-legend li{display:flex;align-items:center;gap:6px;min-width:0}
+.cub-legend-label{color:#c2d1e2}
+.cub-legend-value{color:#8fa5bc;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cub-swatch{flex:0 0 10px;height:10px;border-radius:3px;border:1px solid #ffffff2e}
+.cub-legend li.cub-input .cub-swatch{background:#3d8bff}
+.cub-legend li.cub-reserved .cub-swatch{background:#a06bff;background-image:repeating-linear-gradient(135deg,#ffffff4d 0 2px,transparent 2px 5px)}
+.cub-legend li.cub-safety .cub-swatch{background:#f2b53c;background-image:radial-gradient(#00000059 1px,transparent 1px);background-size:3px 3px}
+.cub-legend li.cub-remaining .cub-swatch{background:#2f4356;border:1px dashed #5b7b9b}
+
+.cub-summary{margin:0;color:#a9bbcd;line-height:1.5;overflow-wrap:anywhere}
+.cub-stale-reasons{margin:0;color:#ffd675;line-height:1.5;overflow-wrap:anywhere}
+.cub-state{margin:0;color:#a9bbcd;line-height:1.5}
+
+/* 320px: wrap the legend into one column and shrink type so the composer
+   stays reachable instead of being pushed under a wide bar. */
+@media (max-width:420px){
+  .cub{font-size:11px;gap:6px}
+  .cub-track{height:12px;border-radius:6px}
+  .cub-head{gap:5px}
+  .cub-source,.cub-basis,.cub-stale-badge{font-size:10px;padding:2px 6px}
+  .cub-legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+  .cub-legend li{gap:5px}
+  .cub-legend-value{font-size:10px}
+  .cub-summary{font-size:10px;line-height:1.45}
+}
+@media (max-width:340px){
+  .cub-legend{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){
+  .cub-track-a11y{transition:none}
+}

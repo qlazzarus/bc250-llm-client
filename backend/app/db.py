@@ -1,7 +1,7 @@
 import sqlite3
 from pathlib import Path
 
-LATEST_SCHEMA_VERSION = 24
+LATEST_SCHEMA_VERSION = 26
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -103,6 +103,8 @@ def initialize(path: str) -> None:
         _apply_wiki_message_save_migration(connection)
         _apply_wiki_paths_migration(connection)
         _apply_context_preservation_migration(connection)
+        _apply_context_observation_migration(connection)
+        _apply_compaction_state_migration(connection)
 
 
 def _apply_conversation_mode_migration(connection: sqlite3.Connection) -> None:
@@ -568,3 +570,132 @@ def _apply_context_preservation_migration(connection: sqlite3.Connection) -> Non
         base_revision INTEGER NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 0
     )""")
     connection.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (24)")
+
+
+def _apply_context_observation_migration(connection: sqlite3.Connection) -> None:
+    """Add one append-only observation table; existing tables are untouched."""
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE version=25").fetchone():
+        return
+    connection.execute("SAVEPOINT context_observation_migration")
+    try:
+        connection.execute("""CREATE TABLE context_observations (
+            snapshot_id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            generation_id TEXT,
+            conversation_id TEXT,
+            sequence INTEGER NOT NULL CHECK(sequence >= 1),
+            outcome TEXT NOT NULL CHECK(outcome IN
+                ('counted','sent','budget_exceeded','count_unavailable','context_changed','request_failed')),
+            model_id TEXT NOT NULL,
+            model_epoch TEXT,
+            summary_revision INTEGER,
+            context_limit INTEGER,
+            input_tokens INTEGER,
+            reserved_output_tokens INTEGER NOT NULL,
+            safety_tokens INTEGER NOT NULL,
+            remaining_tokens INTEGER,
+            overflow_tokens INTEGER,
+            token_count_source TEXT NOT NULL CHECK(token_count_source IN
+                ('measured','estimated','unknown')),
+            included_message_count INTEGER,
+            omitted_uncompressed_count INTEGER CHECK(
+                omitted_uncompressed_count IS NULL OR omitted_uncompressed_count = 0),
+            created_at TEXT NOT NULL,
+            UNIQUE(request_id, sequence)
+        )""")
+        connection.execute("""CREATE INDEX idx_context_observations_conversation
+            ON context_observations(conversation_id, created_at)""")
+        connection.execute("INSERT INTO schema_migrations(version) VALUES (25)")
+        connection.execute("RELEASE SAVEPOINT context_observation_migration")
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT context_observation_migration")
+        connection.execute("RELEASE SAVEPOINT context_observation_migration")
+        raise
+
+
+def _apply_compaction_state_migration(connection: sqlite3.Connection) -> None:
+    """Add the append-only compaction phase ledger; observations stay untouched.
+
+    SQLite cannot alter a CHECK, so adding the ``counted`` outcome requires
+    rebuilding ``context_observations``. Everything runs inside one savepoint:
+    a failure leaves the version-25 table exactly as it was, so the migration
+    can simply be retried. ``schema_migrations`` is written last, so a database
+    that is half-way through is never treated as up to date.
+    """
+    if connection.execute("SELECT 1 FROM schema_migrations WHERE version=26").fetchone():
+        return
+    columns = ("snapshot_id,request_id,generation_id,conversation_id,sequence,outcome,"
+               "model_id,model_epoch,summary_revision,context_limit,input_tokens,"
+               "reserved_output_tokens,safety_tokens,remaining_tokens,overflow_tokens,"
+               "token_count_source,included_message_count,omitted_uncompressed_count,created_at")
+    connection.execute("SAVEPOINT compaction_state_migration")
+    try:
+        existing = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='context_observations'").fetchone()
+        if existing and "'counted'" not in existing["sql"]:
+            connection.execute("DROP INDEX IF EXISTS idx_context_observations_conversation")
+            connection.execute("ALTER TABLE context_observations RENAME TO context_observations_v25")
+            connection.execute("""CREATE TABLE context_observations (
+                snapshot_id TEXT PRIMARY KEY,
+                request_id TEXT NOT NULL,
+                generation_id TEXT,
+                conversation_id TEXT,
+                sequence INTEGER NOT NULL CHECK(sequence >= 1),
+                outcome TEXT NOT NULL CHECK(outcome IN
+                    ('counted','sent','budget_exceeded','count_unavailable','context_changed','request_failed')),
+                model_id TEXT NOT NULL,
+                model_epoch TEXT,
+                summary_revision INTEGER,
+                context_limit INTEGER,
+                input_tokens INTEGER,
+                reserved_output_tokens INTEGER NOT NULL,
+                safety_tokens INTEGER NOT NULL,
+                remaining_tokens INTEGER,
+                overflow_tokens INTEGER,
+                token_count_source TEXT NOT NULL CHECK(token_count_source IN
+                    ('measured','estimated','unknown')),
+                included_message_count INTEGER,
+                omitted_uncompressed_count INTEGER CHECK(
+                    omitted_uncompressed_count IS NULL OR omitted_uncompressed_count = 0),
+                created_at TEXT NOT NULL,
+                UNIQUE(request_id, sequence)
+            )""")
+            # Name the columns so a future column order change cannot corrupt data.
+            connection.execute(
+                f"INSERT INTO context_observations({columns}) "
+                f"SELECT {columns} FROM context_observations_v25")
+            connection.execute("DROP TABLE context_observations_v25")
+        # Always present, whether or not the table was rebuilt just now.
+        connection.execute("""CREATE INDEX IF NOT EXISTS idx_context_observations_conversation
+            ON context_observations(conversation_id, created_at)""")
+        rebuilt = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='context_observations'").fetchone()
+        if not rebuilt or "'counted'" not in rebuilt["sql"]:
+            raise sqlite3.IntegrityError("context_observations was not upgraded")
+        connection.execute("""CREATE TABLE compaction_states (
+            state_id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK(sequence >= 1),
+            source TEXT NOT NULL CHECK(source IN ('worker','request')),
+            phase TEXT NOT NULL CHECK(phase IN
+                ('queued','running','validating','committed','failed','cancelled','request_blocked')),
+            reason TEXT,
+            previous_summary_retained INTEGER CHECK(previous_summary_retained IN (0,1)),
+            summary_revision_before INTEGER,
+            summary_revision_after INTEGER,
+            input_tokens_before INTEGER,
+            input_tokens_after INTEGER,
+            token_count_source TEXT NOT NULL CHECK(token_count_source IN
+                ('measured','estimated','unknown')),
+            created_at TEXT NOT NULL,
+            UNIQUE(job_id, sequence)
+        )""")
+        connection.execute("""CREATE INDEX idx_compaction_states_conversation
+            ON compaction_states(conversation_id, created_at)""")
+        connection.execute("INSERT INTO schema_migrations(version) VALUES (26)")
+        connection.execute("RELEASE SAVEPOINT compaction_state_migration")
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT compaction_state_migration")
+        connection.execute("RELEASE SAVEPOINT compaction_state_migration")
+        raise

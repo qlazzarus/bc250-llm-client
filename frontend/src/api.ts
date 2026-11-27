@@ -23,6 +23,30 @@ export type Generation = {
   error: { code: string; message: string } | null; model_id: string | null; requested_max_tokens: number | null;
   estimated_input_tokens: number | null; usage: Record<string, number> | null; queue_duration_ms: number | null; generation_duration_ms: number | null;
 };
+export type TokenCountSource = 'measured' | 'estimated' | 'unknown';
+// Mirrors the backend context observation contract; unknown values are null, never 0.
+export type ContextSnapshot = {
+  sequence: number | null; outcome: string; model_id: string | null; model_epoch: string | null;
+  summary_revision: number | null; context_limit: number | null; input_tokens: number | null;
+  reserved_output_tokens: number | null; safety_tokens: number | null; remaining_tokens: number | null;
+  overflow_tokens: number | null; token_count_source: TokenCountSource;
+  included_message_count: number | null; omitted_uncompressed_count: number | null; created_at: string | null;
+};
+export type ContextObservation = {
+  count: number; latest: ContextSnapshot | null; latest_sequence: number | null;
+  last_sent: ContextSnapshot | null; last_sent_sequence: number | null;
+  has_sent: boolean; latest_is_not_last_sent: boolean; history?: ContextSnapshot[];
+};
+export type ContextCompaction = {
+  job_id: string | null; phase: string | null; sequence: number | null; reason: string | null;
+  previous_summary_retained: boolean | null; has_previous_summary: boolean | null;
+  summary_revision: number | null; committed_revision: number | null; job_status: string | null;
+  is_committed: boolean; commit_recovered: boolean;
+};
+export type ContextStatus = {
+  conversation_id: string; request_id: string; state: string; preparing: boolean;
+  observation: ContextObservation; compaction: ContextCompaction;
+};
 export type WikiMemoryJob = {
   generation_id: string; status: string; action: string | null; document_id: number | null; title: string | null;
   store_id?: 'legacy_external' | 'integrated';
@@ -93,6 +117,9 @@ export const requestBlob = async (path: string, init: RequestInit = {}): Promise
   }
   return response.blob();
 };
+
+export const getContextStatus = (conversationId: string, requestId: string): Promise<ContextStatus> =>
+  request(`/conversations/${encodeURIComponent(conversationId)}/context?request_id=${encodeURIComponent(requestId)}`);
 
 export const streamRequest = async (
   path: string,
